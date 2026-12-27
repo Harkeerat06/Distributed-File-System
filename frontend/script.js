@@ -121,14 +121,17 @@ async function handleFileUpload(file) {
     document.querySelector('.upload-zone p').innerText = "Uploading and splitting file...";
     
     try {
-        await fetch(`${API_BASE}/upload?filename=${file.name}`, {
+        const response = await fetch(`${API_BASE}/upload?filename=${file.name}`, {
             method: 'POST',
             body: file
         });
+        if (!response.ok) {
+            throw new Error((await response.text()) || `HTTP ${response.status}`);
+        }
         document.querySelector('.upload-zone p').innerText = "Drag & Drop a file here, or click to browse";
         fetchStatus(); 
     } catch (error) {
-        alert("Upload failed. Is the cluster running?");
+        alert("Upload failed: " + error.message);
         document.querySelector('.upload-zone p').innerText = "Drag & Drop a file here, or click to browse";
     }
 }

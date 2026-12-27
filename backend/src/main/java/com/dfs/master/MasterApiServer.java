@@ -11,6 +11,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 
 public class MasterApiServer {
@@ -21,6 +28,10 @@ public class MasterApiServer {
     private final int CHUNK_SIZE = 1024 * 1024; 
 
 
+    private static final int REPLICATION_FACTOR = 3;
+    private static final int MIN_WRITE_THRESHOLD = 2;
+
+    private final DataNodeClient dataNodeClient = new DataNodeClient();
     private final HealthMonitor healthMonitor;
     private final NamespaceMap namespaceMap;
 
@@ -79,6 +90,7 @@ public class MasterApiServer {
                         : "uploaded_file.bin";  // Fallback name just in case
 
                 try (InputStream is = exchange.getRequestBody()) {
+                    validateActiveNodes();
                     // Read the entire incoming file into memory (the buffer)
                     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                     int nRead;
@@ -93,16 +105,16 @@ public class MasterApiServer {
                     // 3. THE CORE ALGORITHM: Split the file into chunks
                     splitIntoChunks(completeFileBytes, filename);
 
-                    // Send a success response back to the browser
-                    String response = "Upload and split successful!";
-                    exchange.sendResponseHeaders(200, response.length());
-                    try (OutputStream os = exchange.getResponseBody()) {
-                        os.write(response.getBytes());
-                    }
+                } catch (InsufficientDataNodesException e) {
+                    sendUploadResponse(exchange, 503, e.getMessage());
+                    return;
                 } catch (Exception e) {
                     System.err.println("Upload failed: " + e.getMessage());
-                    exchange.sendResponseHeaders(500, -1);
+                    sendUploadResponse(exchange, 500, "Upload failed.");
+                    return;
                 }
+
+                sendUploadResponse(exchange, 200, "Upload successful.");
             } else {
                 exchange.sendResponseHeaders(405, -1); // Method Not Allowed
             }
@@ -110,70 +122,99 @@ public class MasterApiServer {
     }
 
 
+    private void validateActiveNodes() throws InsufficientDataNodesException {
+        if (healthMonitor.getActiveNodes().size() < MIN_WRITE_THRESHOLD) {
+            throw new InsufficientDataNodesException("At least two active DataNodes are required.");
+        }
+    }
+
+    private void sendUploadResponse(HttpExchange exchange, int status, String message) throws IOException {
+        byte[] body = message.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
     /**
-     * Chops the large byte array into chunks and replicates them across multiple Data Nodes.
+     * Split the file and attempt three distinct replicas per chunk.
+     * Publish the metadata only if every chunk has at least two positive acknowledgements.
      */
     private void splitIntoChunks(byte[] fileBytes, String filename) throws IOException {
-        java.util.List<String> activeNodes = healthMonitor.getActiveNodes();
-        if (activeNodes.isEmpty()) {
-            throw new IOException("CRITICAL: No Data Nodes are currently online!");
-        }
-
-        int totalChunks = (int) Math.ceil((double) fileBytes.length / CHUNK_SIZE);
-        System.out.println("Splitting file into " + totalChunks + " chunks...");
-
+        // Availability may have changed while the HTTP request body was being buffered.
+        validateActiveNodes();
         FileMetadata fileMetadata = new FileMetadata(filename, fileBytes.length);
-        int offset = 0;
-        
-        // How many copies of each chunk do we want?
-        int REPLICATION_FACTOR = 3; 
+        // Track all attempts, including lost acknowledgements, for best-effort rollback.
+        Map<String, List<String>> attemptedLocations = new LinkedHashMap<>();
 
-        for (int i = 0; i < totalChunks; i++) {
-            int length = Math.min(CHUNK_SIZE, fileBytes.length - offset);
-            byte[] chunkData = new byte[length];
-            System.arraycopy(fileBytes, offset, chunkData, 0, length);
-            
-            String chunkId = java.util.UUID.randomUUID().toString();
-            ChunkInfo chunkInfo = new ChunkInfo(chunkId, i);
+        try {
+            int offset = 0;
+            int sequence = 0;
+            while (offset < fileBytes.length) {
+                int length = Math.min(CHUNK_SIZE, fileBytes.length - offset);
+                byte[] chunkData = new byte[length];
+                System.arraycopy(fileBytes, offset, chunkData, 0, length);
 
-            // Shuffle the list of active nodes to randomize distribution
-            java.util.Collections.shuffle(activeNodes);
-            
-            // Make sure we don't try to replicate 2 times if only 1 node is online!
-            int nodesToPick = Math.min(REPLICATION_FACTOR, activeNodes.size());
-            
-            System.out.println("Replicating Chunk " + chunkId + " to " + nodesToPick + " distinct nodes.");
+                String chunkId = UUID.randomUUID().toString();
+                ChunkInfo chunkInfo = new ChunkInfo(chunkId, sequence++);
+                List<String> attemptedNodes = new ArrayList<>();
+                attemptedLocations.put(chunkId, attemptedNodes);
 
-            // Loop through our selected nodes and throw the chunk to ALL of them
-            for (int j = 0; j < nodesToPick; j++) {
-                String targetNodeAddress = activeNodes.get(j);
-                
-                // Write it down on the Master's receipt!
-                chunkInfo.addNodeLocation(targetNodeAddress); 
+                // Take a fresh defensive copy for each chunk.
+                List<String> activeNodes = healthMonitor.getActiveNodes();
+                Collections.shuffle(activeNodes);
 
-                String[] hostAndPort = targetNodeAddress.split(":");
-                String ip = hostAndPort[0];
-                int port = Integer.parseInt(hostAndPort[1]);
+                for (String node : activeNodes) {
+                    if (chunkInfo.getNodeLocations().size() == REPLICATION_FACTOR) break;
 
-                try (java.net.Socket socket = new java.net.Socket(ip, port);
-                    java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream())) {
-                    
-                    out.writeUTF("STORE");
-                    out.writeUTF(chunkId); 
-                    out.writeInt(length);  
-                    out.write(chunkData);  
-                    
-                } catch (IOException e) {
-                    System.err.println("Failed to send replica to " + targetNodeAddress + ": " + e.getMessage());
+                    attemptedNodes.add(node);
+                    if (dataNodeClient.storeChunk(node, chunkId, chunkData)) {
+                        chunkInfo.addNodeLocation(node);
+                    }
                 }
+
+                int replicaCount = chunkInfo.getNodeLocations().size();
+                if (replicaCount < MIN_WRITE_THRESHOLD) {
+                    throw new InsufficientDataNodesException(
+                            "Upload failed: chunk " + chunkId + " received " + replicaCount
+                                    + " successful replica writes (minimum " + MIN_WRITE_THRESHOLD + ").");
+                }
+
+                if (replicaCount < REPLICATION_FACTOR) {
+                    System.out.println("Accepted under-replicated chunk " + chunkId + " with " + replicaCount + " replicas.");
+                }
+
+                // If an acknowledgement was lost, attempt to remove that untracked copy.
+                for (String node : attemptedNodes) {
+                    if (!chunkInfo.getNodeLocations().contains(node)) {
+                        deleteReplica(node, chunkId);
+                    }
+                }
+                fileMetadata.addChunk(chunkInfo);
+                offset += length;
             }
-            
-            fileMetadata.addChunk(chunkInfo);
-            offset += length;
+
+            namespaceMap.put(filename, fileMetadata);
+            System.out.println("Successfully committed metadata for " + filename);
+        } catch (IOException | RuntimeException e) {
+            rollbackUpload(attemptedLocations);
+            throw e;
         }
-        
-        namespaceMap.put(filename, fileMetadata);
-        System.out.println("Successfully recorded " + filename + " with full replication.");
+    }
+
+    private void rollbackUpload(Map<String, List<String>> attemptedLocations) {
+        for (Map.Entry<String, List<String>> entry : attemptedLocations.entrySet()) {
+            for (String node : entry.getValue()) {
+                deleteReplica(node, entry.getKey());
+            }
+        }
+    }
+
+    private void deleteReplica(String node, String chunkId) {
+        if (!dataNodeClient.deleteChunk(node, chunkId)) {
+            System.err.println("Cleanup could not be confirmed for chunk " + chunkId + " on " + node);
+        }
     }
 
 

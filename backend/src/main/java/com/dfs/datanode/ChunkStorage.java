@@ -1,9 +1,11 @@
 package com.dfs.datanode;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.file.Files; // Added this import so we can read files quickly!
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.LinkOption;
 
 public class ChunkStorage {
 
@@ -28,20 +30,57 @@ public class ChunkStorage {
     }
 
     public boolean saveChunk(String chunkId, byte[] data) {
-        File chunkFile = new File(storageDirectory + chunkId + ".chunk");
-        
-        try (FileOutputStream fos = new FileOutputStream(chunkFile)) {
-            fos.write(data);
+        if (!isValidChunkId(chunkId)) return false;
+        Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
+        Path temporaryFile = null;
+        try {
+            // Write to a temporary file so an unsuccessful write cannot truncate an existing chunk.
+            temporaryFile = Files.createTempFile(chunkFile.getParent(), chunkId + "-", ".tmp");
+            Files.write(temporaryFile, data);
+            if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Chunk destination is a directory");
+            }
+            Files.move(temporaryFile, chunkFile, StandardCopyOption.REPLACE_EXISTING);
             System.out.println("Successfully stored chunk: " + chunkId + " (" + data.length + " bytes)");
             return true;
         } catch (IOException e) {
             System.err.println("Disk I/O Error while saving chunk " + chunkId + ": " + e.getMessage());
+            return false;
+        } finally {
+            if (temporaryFile != null) {
+                try {
+                    Files.deleteIfExists(temporaryFile);
+                } catch (IOException e) {
+                    System.err.println("Could not remove temporary chunk " + temporaryFile + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    public boolean deleteChunk(String chunkId) {
+        if (!isValidChunkId(chunkId)) return false;
+        try {
+            Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
+            if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS)) return false;
+            Files.deleteIfExists(chunkFile);
+            return true; // Already absent is also success.
+        } catch (IOException e) {
+            System.err.println("Could not delete chunk " + chunkId + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isValidChunkId(String chunkId) {
+        try {
+            return chunkId != null && java.util.UUID.fromString(chunkId).toString().equals(chunkId);
+        } catch (IllegalArgumentException e) {
             return false;
         }
     }
 
     // THE MISSING PIECE: The ability to read the bytes back off the disk!
     public byte[] readChunk(String chunkId) {
+        if (!isValidChunkId(chunkId)) return null;
         File chunkFile = new File(storageDirectory + chunkId + ".chunk");
         if (chunkFile.exists()) {
             try {

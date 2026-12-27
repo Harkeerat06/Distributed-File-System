@@ -1,6 +1,7 @@
 package com.dfs.datanode;
 
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -12,6 +13,8 @@ public class DataNode {
     private final String nodeId;
     private final String masterHost = "127.0.0.1";
     private final int masterPort = 9000;
+    private static final int MAX_CHUNK_SIZE = 1024 * 1024;
+    private static final int READ_TIMEOUT_MS = 5000;
     
     private final ChunkStorage storage; 
     private Socket heartbeatSocket;
@@ -45,14 +48,30 @@ public class DataNode {
                     try (Socket masterConnection = serverSocket.accept();
                         DataInputStream in = new DataInputStream(masterConnection.getInputStream())) {
                         
+                        masterConnection.setSoTimeout(READ_TIMEOUT_MS);
                         String command = in.readUTF();
                         
                         if ("STORE".equals(command)) {
                             String chunkId = in.readUTF();
                             int length = in.readInt();
+                            DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
+                            if (length <= 0 || length > MAX_CHUNK_SIZE) {
+                                response.writeBoolean(false);
+                                response.flush();
+                                continue;
+                            }
                             byte[] data = new byte[length];
                             in.readFully(data);
-                            storage.saveChunk(chunkId, data);
+                            boolean success = storage.saveChunk(chunkId, data);
+                            response.writeBoolean(success);
+                            response.flush();
+
+                        } else if ("DELETE".equals(command)) {
+                            String chunkId = in.readUTF();
+                            boolean success = storage.deleteChunk(chunkId);
+                            DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
+                            response.writeBoolean(success);
+                            response.flush();
                             
                         } else if ("READ".equals(command)) {
                             String chunkId = in.readUTF();
