@@ -90,8 +90,14 @@ public class ChunkStorage {
         File chunkFile = new File(storageDirectory + chunkId + ".chunk");
         if (chunkFile.exists()) {
             try {
-                // We use Java NIO to read the entire chunk off the hard drive instantly
-                return Files.readAllBytes(chunkFile.toPath());
+                // Bound the read even if a damaged or externally modified chunk is oversized.
+                try (var input = Files.newInputStream(chunkFile.toPath())) {
+                    byte[] data = input.readNBytes(1024 * 1024 + 1);
+                    if (data.length == 0 || data.length > 1024 * 1024) {
+                        throw new IOException("Invalid stored chunk size");
+                    }
+                    return data;
+                }
             } catch (IOException e) {
                 System.err.println("Failed to read chunk from disk: " + e.getMessage());
             }

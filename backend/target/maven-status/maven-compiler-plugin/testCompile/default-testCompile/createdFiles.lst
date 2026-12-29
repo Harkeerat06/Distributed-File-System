@@ -1,0 +1,8 @@
+com\dfs\master\Phase1Integration$Response.class
+com\dfs\master\Phase1Integration$FakeNode.class
+com\dfs\master\Phase2Integration$IoAction.class
+com\dfs\master\Phase1Integration$Condition.class
+com\dfs\master\Phase3Integration$Condition.class
+com\dfs\master\Phase2Integration.class
+com\dfs\master\Phase1Integration.class
+com\dfs\master\Phase3Integration.class

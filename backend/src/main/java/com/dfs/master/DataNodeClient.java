@@ -12,18 +12,46 @@ public class DataNodeClient {
     private static final int READ_TIMEOUT_MS = 3000;
 
     public boolean storeChunk(String node, String chunkId, byte[] data) {
+        return storeChunk(node, chunkId, data, data.length);
+    }
+
+    public boolean storeChunk(String node, String chunkId, byte[] data, int length) {
+        if (length <= 0 || length > data.length || length > MasterApiServer.CHUNK_SIZE) {
+            throw new IllegalArgumentException("Invalid chunk length");
+        }
         try (Socket socket = new Socket()) {
             connect(socket, node);
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             DataInputStream in = new DataInputStream(socket.getInputStream());
             out.writeUTF("STORE");
             out.writeUTF(chunkId);
-            out.writeInt(data.length);
-            out.write(data);
+            out.writeInt(length);
+            out.write(data, 0, length);
             out.flush();
             return in.readBoolean();
         } catch (IOException e) {
             System.err.println("Unconfirmed STORE on " + node + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Read a complete, correctly sized replica before exposing any of its bytes. */
+    public boolean readChunk(String node, String chunkId, byte[] buffer, int expectedLength) {
+        if (expectedLength <= 0 || expectedLength > buffer.length || expectedLength > MasterApiServer.CHUNK_SIZE) {
+            throw new IllegalArgumentException("Invalid expected chunk length");
+        }
+        try (Socket socket = new Socket()) {
+            connect(socket, node);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            out.writeUTF("READ");
+            out.writeUTF(chunkId);
+            out.flush();
+            if (in.readInt() != expectedLength) throw new IOException("Unexpected replica length");
+            in.readFully(buffer, 0, expectedLength);
+            return true;
+        } catch (IOException e) {
+            System.err.println("Failed READ on " + node + ": " + e.getMessage());
             return false;
         }
     }

@@ -6,7 +6,6 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -89,21 +88,11 @@ public class MasterApiServer {
                         ? query.split("filename=")[1].split("&")[0]
                         : "uploaded_file.bin";  // Fallback name just in case
 
-                try (InputStream is = exchange.getRequestBody()) {
+                try {
                     validateActiveNodes();
-                    // Read the entire incoming file into memory (the buffer)
-                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                    int nRead;
-                    byte[] data = new byte[16384]; // Read in 16KB blocks
-                    while ((nRead = is.read(data, 0, data.length)) != -1) {
-                        buffer.write(data, 0, nRead);
-                    }
-                    
-                    byte[] completeFileBytes = buffer.toByteArray();
-                    System.out.println("File received. Total size: " + completeFileBytes.length + " bytes.");
-
-                    // 3. THE CORE ALGORITHM: Split the file into chunks
-                    splitIntoChunks(completeFileBytes, filename);
+                    String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+                    long expectedSize = contentLength == null ? -1 : Long.parseLong(contentLength);
+                    streamUpload(exchange.getRequestBody(), filename, expectedSize);
 
                 } catch (InsufficientDataNodesException e) {
                     sendUploadResponse(exchange, 503, e.getMessage());
@@ -131,9 +120,13 @@ public class MasterApiServer {
     private void sendUploadResponse(HttpExchange exchange, int status, String message) throws IOException {
         byte[] body = message.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
-        exchange.sendResponseHeaders(status, body.length);
-        try (OutputStream out = exchange.getResponseBody()) {
-            out.write(body);
+        try {
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        } finally {
+            exchange.close();
         }
     }
 
@@ -141,23 +134,22 @@ public class MasterApiServer {
      * Split the file and attempt three distinct replicas per chunk.
      * Publish the metadata only if every chunk has at least two positive acknowledgements.
      */
-    private void splitIntoChunks(byte[] fileBytes, String filename) throws IOException {
-        // Availability may have changed while the HTTP request body was being buffered.
+    private void streamUpload(InputStream input, String filename, long expectedSize) throws IOException {
         validateActiveNodes();
-        FileMetadata fileMetadata = new FileMetadata(filename, fileBytes.length);
-        // Track all attempts, including lost acknowledgements, for best-effort rollback.
+        List<ChunkInfo> chunks = new ArrayList<>();
         Map<String, List<String>> attemptedLocations = new LinkedHashMap<>();
+        byte[] chunkData = new byte[CHUNK_SIZE];
+        long totalSize = 0;
 
         try {
-            int offset = 0;
-            int sequence = 0;
-            while (offset < fileBytes.length) {
-                int length = Math.min(CHUNK_SIZE, fileBytes.length - offset);
-                byte[] chunkData = new byte[length];
-                System.arraycopy(fileBytes, offset, chunkData, 0, length);
-
+            int length;
+            while ((length = input.readNBytes(chunkData, 0, chunkData.length)) != 0) {
+                totalSize = Math.addExact(totalSize, length);
+                if (expectedSize >= 0 && totalSize > expectedSize) {
+                    throw new IOException("Request exceeds declared file size");
+                }
                 String chunkId = UUID.randomUUID().toString();
-                ChunkInfo chunkInfo = new ChunkInfo(chunkId, sequence++);
+                ChunkInfo chunkInfo = new ChunkInfo(chunkId, chunks.size());
                 List<String> attemptedNodes = new ArrayList<>();
                 attemptedLocations.put(chunkId, attemptedNodes);
 
@@ -169,7 +161,7 @@ public class MasterApiServer {
                     if (chunkInfo.getNodeLocations().size() == REPLICATION_FACTOR) break;
 
                     attemptedNodes.add(node);
-                    if (dataNodeClient.storeChunk(node, chunkId, chunkData)) {
+                    if (dataNodeClient.storeChunk(node, chunkId, chunkData, length)) {
                         chunkInfo.addNodeLocation(node);
                     }
                 }
@@ -191,10 +183,14 @@ public class MasterApiServer {
                         deleteReplica(node, chunkId);
                     }
                 }
-                fileMetadata.addChunk(chunkInfo);
-                offset += length;
+                chunks.add(chunkInfo);
             }
 
+            if (expectedSize >= 0 && totalSize != expectedSize) {
+                throw new IOException("Incomplete HTTP upload");
+            }
+            FileMetadata fileMetadata = new FileMetadata(filename, totalSize);
+            for (ChunkInfo chunk : chunks) fileMetadata.addChunk(chunk);
             namespaceMap.put(filename, fileMetadata);
         } catch (IOException | RuntimeException e) {
             rollbackUpload(attemptedLocations);
@@ -231,74 +227,60 @@ public class MasterApiServer {
                 String query = exchange.getRequestURI().getQuery();
                 String filename = query != null && query.contains("=") ? query.split("=")[1] : null;
                 
-                if (filename == null || !namespaceMap.contains(filename)) {
-                    String error = "File not found in the cluster!";
-                    exchange.sendResponseHeaders(404, error.length());
-                    exchange.getResponseBody().write(error.getBytes());
-                    exchange.getResponseBody().close();
+                FileMetadata metadata = filename == null ? null : namespaceMap.get(filename);
+                if (metadata == null) {
+                    sendUploadResponse(exchange, 404, "File not found in the cluster!");
                     return;
                 }
 
-                FileMetadata metadata = namespaceMap.get(filename);
-                byte[] completeFile = new byte[(int) metadata.getFileSize()];
-                int offset = 0;
-
-                System.out.println("Starting download assembly for: " + filename);
-
-                // Stitch the chunks together sequentially
-                for (ChunkInfo chunk : metadata.getChunks()) {
-                    boolean chunkRecovered = false;
-                    
-                    // THE FAULT TOLERANCE MAGIC: 
-                    // We loop through the node locations. If Node A is dead, we instantly try Node B!
-                    for (String nodeAddress : chunk.getNodeLocations()) {
-                        String[] hostAndPort = nodeAddress.split(":");
-                        try (java.net.Socket socket = new java.net.Socket(hostAndPort[0], Integer.parseInt(hostAndPort[1]));
-                            java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
-                            java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream())) {
-                            
-                            out.writeUTF("READ");
-                            out.writeUTF(chunk.getChunkId());
-                            out.flush();        // prevent infinite buffer for download
-                            
-                            int length = in.readInt();
-                            if (length > 0) {
-                                byte[] chunkData = new byte[length];
-                                in.readFully(chunkData);
-                                
-                                // Paste the chunk bytes into the master file array
-                                System.arraycopy(chunkData, 0, completeFile, offset, length);
-                                offset += length;
-                                chunkRecovered = true;
-                                System.out.println("Successfully pulled chunk " + chunk.getChunkId() + " from " + nodeAddress);
-                                 break; // We got the chunk, stop asking other nodes!
-                            }
-                        } catch (Exception e) {
-                            System.err.println("Node " + nodeAddress + " failed to provide chunk. Trying backup replica...");
-                        }
-                    }
-                    
-                    if (!chunkRecovered) {
-                        String error = "CRITICAL: File corrupted. All replicas of a chunk are offline.";
-                        exchange.sendResponseHeaders(500, error.length());
-                        exchange.getResponseBody().write(error.getBytes());
-                        exchange.getResponseBody().close();
+                long remaining = metadata.getFileSize();
+                boolean responseStarted = false;
+                try {
+                    if (remaining == 0) {
+                        exchange.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+                        exchange.sendResponseHeaders(200, -1);
                         return;
                     }
+                    byte[] buffer = new byte[CHUNK_SIZE];
+                    for (ChunkInfo chunk : metadata.getChunks()) {
+                        int length = (int) Math.min(CHUNK_SIZE, remaining);
+                        boolean recovered = false;
+                        for (String node : chunk.getNodeLocations()) {
+                            if (dataNodeClient.readChunk(node, chunk.getChunkId(), buffer, length)) {
+                                recovered = true;
+                                break;
+                            }
+                        }
+                        if (!recovered) throw new IOException("No readable replica for " + chunk.getChunkId());
+                        // Do not commit HTTP headers until at least the first chunk is available.
+                        if (!responseStarted) {
+                            exchange.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+                            responseStarted = true;
+                            exchange.sendResponseHeaders(200, metadata.getFileSize());
+                        }
+                        exchange.getResponseBody().write(buffer, 0, length);
+                        remaining -= length;
+                    }
+                    if (remaining != 0) throw new IOException("Incomplete download");
+                    System.out.println("Download complete!");
+                } catch (IOException e) {
+                    System.err.println("Download failed: " + e.getMessage());
+                    if (!responseStarted) {
+                        sendUploadResponse(exchange, 500, "Unable to retrieve file chunks.");
+                    }
+                    // After headers have been sent, closing a short fixed-length response
+                    // signals a truncated transfer. Never send an error message as file bytes.
+                } finally {
+                    exchange.close();
                 }
-                
-                // Success! Send the fully assembled file back to the user
-                exchange.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + filename + "\"");
-                exchange.sendResponseHeaders(200, completeFile.length);
-                try (java.io.OutputStream os = exchange.getResponseBody()) {
-                    os.write(completeFile);
-                }
-                System.out.println("Download complete!");
+            } else {
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
             }
         }
     }
 
-    
+
     /**
      * Packages the Master Node's brain into a JSON string for the frontend dashboard.
      */

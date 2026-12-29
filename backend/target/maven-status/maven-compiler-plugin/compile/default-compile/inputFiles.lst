@@ -1,0 +1,14 @@
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\datanode\ChunkStorage.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\datanode\DataNode.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\ClientHandler.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\DataNodeClient.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\HealthMonitor.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\InsufficientDataNodesException.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\MasterApiServer.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\MasterNode.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\MetadataStore.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\master\NamespaceMap.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\MetadataPaths.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\models\ChunkInfo.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\models\FileMetadata.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\tools\DFSReset.java
