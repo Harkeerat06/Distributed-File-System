@@ -83,3 +83,30 @@ Once the dashboard is open, try the following to test the architecture:
  ┃ ┗ 📜 script.js
  ┣ 📂 storage_sim               # Auto-generated simulated hard drives
  ┗ 📂 .vscode                   # VS Code cluster launch configurations
+
+## Phase 2: Metadata persistence and offline maintenance
+
+The Master persists committed file/chunk metadata to `metadata.json` in its working directory.
+Use `-Ddfs.metadata.path=/absolute/path/metadata.json` before the main class to select another path.
+Start each DataNode from its original working directory so that `storage_sim/node_<port>` continues to refer to its persistent chunks. After a Master restart, running DataNodes reconnect automatically; active-node information is rebuilt from new heartbeats.
+
+If a snapshot is missing, the Master creates `[]`. A structurally invalid JSON document is archived byte-for-byte and replaced with `[]`. For a parseable array, independently invalid records and all participants in conflicts between otherwise valid records are rejected, the original bytes are archived, and healthy records are atomically persisted. An unreadable path or a failure to archive/persist the recovered snapshot prevents startup. Recovery never deletes or scans physical chunks. Orphan chunks, single-Master failure, full-snapshot rewriting, and hardware/power-loss durability remain known limitations. Temporary files are ignored during startup. Do not commit generated metadata or `storage_sim` data.
+
+### Build and test (Java 17)
+
+From `backend`, run `mvn clean test-compile dependency:copy-dependencies`. Gson 2.11.0 is used for strict JSON parsing.
+From the project root, stop all DFS processes and run the Java Phase 2 test main:
+
+- Windows (including Git Bash with Windows Java): `java -cp "backend/target/classes;backend/target/test-classes;backend/target/dependency/*" com.dfs.master.Phase2Integration`
+- Linux/macOS: `java -cp "backend/target/classes:backend/target/test-classes:backend/target/dependency/*" com.dfs.master.Phase2Integration`
+
+Append `--metadata-only` for the isolated metadata tests without starting network services. The existing Phase 1 regression script is retained as a development-only tool: `python tests/phase1_integration.py backend/target/classes "backend/target/dependency/*"`. Neither test runner is needed to run the DFS.
+
+### Optional offline reset (Java only)
+
+**This permanently removes DFS data. It is not normal startup recovery.** Stop the Master and every DataNode and keep them stopped. From the same working directory used by the Master and DataNodes, run the maintenance main with the correct classpath (make it absolute if starting outside the project root):
+
+`java -cp backend/target/classes com.dfs.tools.DFSReset`
+
+For a custom metadata path or storage location, use `java -Ddfs.metadata.path="/absolute/path/metadata.json" -cp /absolute/path/to/backend/target/classes com.dfs.tools.DFSReset "/absolute/path/to/storage_sim"`.
+Run separately for each intended storage root if DataNodes were started in different directories. The command prints the configured paths and selected files, and only deletes after you type `RESET DFS`. It refuses detected DFS processes/occupied cluster ports and unsafe symlink or nonregular targets. Process/port checks are best-effort; the operator must ensure the cluster is fully stopped. Only the configured active snapshot, its matching temporary files and corruption archives, and UUID-named chunk files/temporary chunks in intended `node_<port>` folders are selected. Unrelated files and directories are preserved. Failures are reported and may require manual cleanup; reset is not transactional. Start the Master and DataNodes normally afterward; the Master creates an empty namespace.

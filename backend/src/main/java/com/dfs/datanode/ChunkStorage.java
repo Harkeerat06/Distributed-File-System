@@ -37,6 +37,8 @@ public class ChunkStorage {
             // Write to a temporary file so an unsuccessful write cannot truncate an existing chunk.
             temporaryFile = Files.createTempFile(chunkFile.getParent(), chunkId + "-", ".tmp");
             Files.write(temporaryFile, data);
+
+            // if chunkFile points to a link, then we dont resolve that link to check actual file, we simply replace it
             if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Chunk destination is a directory");
             }
@@ -61,7 +63,11 @@ public class ChunkStorage {
         if (!isValidChunkId(chunkId)) return false;
         try {
             Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
-            if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS)) return false;
+
+            // NOFOLOOW_LINKS means if chunkFile Path is a link then do go to actual file, it returns false for link and deletes the link
+            if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS))
+                return false;
+
             Files.deleteIfExists(chunkFile);
             return true; // Already absent is also success.
         } catch (IOException e) {
@@ -78,7 +84,7 @@ public class ChunkStorage {
         }
     }
 
-    // THE MISSING PIECE: The ability to read the bytes back off the disk!
+
     public byte[] readChunk(String chunkId) {
         if (!isValidChunkId(chunkId)) return null;
         File chunkFile = new File(storageDirectory + chunkId + ".chunk");

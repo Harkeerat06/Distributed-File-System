@@ -9,9 +9,17 @@ public class ChunkInfo {
     private final List<String> nodeLocations; // Where is it saved? e.g., ["localhost:9001"]
 
     public ChunkInfo(String chunkId, int sequenceNumber) {
+        this(chunkId, sequenceNumber, new ArrayList<>());
+    }
+
+    private ChunkInfo(String chunkId, int sequenceNumber, List<String> nodeLocations) {
         this.chunkId = chunkId;
         this.sequenceNumber = sequenceNumber;
-        this.nodeLocations = new ArrayList<>();
+        this.nodeLocations = nodeLocations;
+    }
+
+    public ChunkInfo immutableCopy() {
+        return new ChunkInfo(chunkId, sequenceNumber, List.copyOf(nodeLocations));
     }
 
     public void addNodeLocation(String nodeAddress) {
@@ -20,5 +28,5 @@ public class ChunkInfo {
 
     public String getChunkId() { return chunkId; }
     public int getSequenceNumber() { return sequenceNumber; }
-    public List<String> getNodeLocations() { return nodeLocations; }
+    public List<String> getNodeLocations() { return java.util.Collections.unmodifiableList(nodeLocations); }
 }

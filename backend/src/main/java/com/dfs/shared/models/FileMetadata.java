@@ -9,9 +9,18 @@ public class FileMetadata {
     private final List<ChunkInfo> chunks;
 
     public FileMetadata(String filename, long fileSize) {
+        this(filename, fileSize, new ArrayList<>());
+    }
+
+    private FileMetadata(String filename, long fileSize, List<ChunkInfo> chunks) {
         this.filename = filename;
         this.fileSize = fileSize;
-        this.chunks = new ArrayList<>();
+        this.chunks = chunks;
+    }
+
+    public FileMetadata immutableCopy() {
+        List<ChunkInfo> copy = chunks.stream().map(ChunkInfo::immutableCopy).toList();
+        return new FileMetadata(filename, fileSize, copy);
     }
 
     public void addChunk(ChunkInfo chunk) {
@@ -20,5 +29,5 @@ public class FileMetadata {
 
     public String getFilename() { return filename; }
     public long getFileSize() { return fileSize; }
-    public List<ChunkInfo> getChunks() { return chunks; }
+    public List<ChunkInfo> getChunks() { return java.util.Collections.unmodifiableList(chunks); }
 }

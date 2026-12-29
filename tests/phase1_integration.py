@@ -1,4 +1,4 @@
-"""Run after compiling Java classes. Usage: python3 tests/phase1_integration.py /absolute/classes/path"""
+"""Run after compiling Java classes. Usage: python3 tests/phase1_integration.py /absolute/classes/path /absolute/dependency/path/*"""
 import json
 import os
 import pathlib
@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-CLASSES = str(pathlib.Path(sys.argv[1]).resolve())
+CLASSES = os.pathsep.join(str(pathlib.Path(arg).resolve()) for arg in sys.argv[1:])
 # Override only when testing a separately configured build.
 HTTP_PORT = int(os.environ.get("DFS_TEST_HTTP_PORT", "8080"))
 

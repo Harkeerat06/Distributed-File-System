@@ -5,7 +5,11 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.io.PrintWriter;
+import java.io.BufferedWriter;
+import java.io.OutputStreamWriter;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 
 public class DataNode {
     
@@ -14,11 +18,9 @@ public class DataNode {
     private final String masterHost = "127.0.0.1";
     private final int masterPort = 9000;
     private static final int MAX_CHUNK_SIZE = 1024 * 1024;
-    private static final int READ_TIMEOUT_MS = 5000;
+    private static final int READ_TIMEOUT_MS = 5000;            // use of readTimeOut message
     
     private final ChunkStorage storage; 
-    private Socket heartbeatSocket;
-    private PrintWriter out;
 
     public DataNode(String portStr) {
         this.myPort = Integer.parseInt(portStr);
@@ -28,17 +30,8 @@ public class DataNode {
 
     public void start() {
         System.out.println("Starting Data Node: " + nodeId + " on port " + myPort);
-        try {
-            heartbeatSocket = new Socket(masterHost, masterPort);
-            out = new PrintWriter(heartbeatSocket.getOutputStream(), true);
-            startHeartbeat();
-            startChunkListener();
-            while (!heartbeatSocket.isClosed()) {
-                Thread.sleep(1000); 
-            }
-        } catch (Exception e) {
-            System.err.println("Data Node disconnected: " + e.getMessage());
-        }
+        startChunkListener();
+        runHeartbeat();
     }
 
     private void startChunkListener() {
@@ -55,7 +48,7 @@ public class DataNode {
                             String chunkId = in.readUTF();
                             int length = in.readInt();
                             DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
-                            if (length <= 0 || length > MAX_CHUNK_SIZE) {
+                            if (length <= 0 || length > MAX_CHUNK_SIZE) {   // check if the chunk size sent to store is not 0 or greater than 1MB defined by us
                                 response.writeBoolean(false);
                                 response.flush();
                                 continue;
@@ -63,14 +56,14 @@ public class DataNode {
                             byte[] data = new byte[length];
                             in.readFully(data);
                             boolean success = storage.saveChunk(chunkId, data);
-                            response.writeBoolean(success);
+                            response.writeBoolean(success);                 // return storage status
                             response.flush();
 
                         } else if ("DELETE".equals(command)) {
                             String chunkId = in.readUTF();
                             boolean success = storage.deleteChunk(chunkId);
                             DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
-                            response.writeBoolean(success);
+                            response.writeBoolean(success);             // return the delete status, successful or failed
                             response.flush();
                             
                         } else if ("READ".equals(command)) {
@@ -103,19 +96,35 @@ public class DataNode {
         listenerThread.start();
     }
 
-    private void startHeartbeat() {
-        Thread heartbeatThread = new Thread(() -> {
-            while (!heartbeatSocket.isClosed()) {
+    private void runHeartbeat() {
+        while (!Thread.currentThread().isInterrupted()) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(masterHost, masterPort), 2000);
+                socket.setSoTimeout(5000);
+                BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
+                        socket.getOutputStream(), StandardCharsets.UTF_8));
+                while (!Thread.currentThread().isInterrupted()) {
+                    writer.write("HEARTBEAT " + myPort + "\n");
+                    writer.flush();
+                    // The Master sends no heartbeat response. Waiting for EOF detects a
+                    // restarted Master; a read timeout is the normal 5-second interval.
+                    try {
+                        if (socket.getInputStream().read() == -1) {
+                            throw new IOException("Master closed heartbeat connection");
+                        }
+                    } catch (SocketTimeoutException expected) {
+                        // Normal heartbeat interval elapsed.
+                    }
+                }
+            } catch (IOException e) {
+                System.err.println("Heartbeat disconnected; retrying: " + e.getMessage());
                 try {
-                    out.println("HEARTBEAT " + myPort);
-                    Thread.sleep(5000); 
-                } catch (InterruptedException e) {
-                    break;
+                    Thread.sleep(5000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
-        });
-        heartbeatThread.setDaemon(true);
-        heartbeatThread.start();
+        }
     }
 
     public static void main(String[] args) {

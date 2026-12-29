@@ -25,11 +25,11 @@ public class MasterApiServer {
     private final int HTTP_PORT = 8080;
     // We will use a smaller chunk size (1 MB) for easy local testing. 
     // In a real system like HDFS, this is usually 64MB or 128MB.
-    private final int CHUNK_SIZE = 1024 * 1024; 
+    static final int CHUNK_SIZE = 1024 * 1024;
 
 
-    private static final int REPLICATION_FACTOR = 3;
-    private static final int MIN_WRITE_THRESHOLD = 2;
+    static final int REPLICATION_FACTOR = 3;
+    static final int MIN_WRITE_THRESHOLD = 2;
 
     private final DataNodeClient dataNodeClient = new DataNodeClient();
     private final HealthMonitor healthMonitor;
@@ -196,11 +196,11 @@ public class MasterApiServer {
             }
 
             namespaceMap.put(filename, fileMetadata);
-            System.out.println("Successfully committed metadata for " + filename);
         } catch (IOException | RuntimeException e) {
             rollbackUpload(attemptedLocations);
             throw e;
         }
+        System.out.println("Successfully committed metadata for " + filename);
     }
 
     private void rollbackUpload(Map<String, List<String>> attemptedLocations) {

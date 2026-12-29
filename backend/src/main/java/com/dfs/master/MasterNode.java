@@ -14,7 +14,7 @@ public class MasterNode {
     private final ExecutorService networkThreadPool;
     private final int PORT = 9000;
 
-    public MasterNode() {
+    public MasterNode() throws IOException {
         this.namespaceMap = new NamespaceMap();
         this.healthMonitor = new HealthMonitor();
         // Create a fixed pool of 10 threads to handle concurrent connections
@@ -56,7 +56,12 @@ public class MasterNode {
 
     public static void main(String[] args) 
     {
-        MasterNode master = new MasterNode();
-        master.start();
+        try {
+            MasterNode master = new MasterNode();
+            master.start();
+        } catch (IOException e) {
+            System.err.println("Master startup refused: " + e.getMessage());
+            System.exit(1);
+        }
     }
 }
