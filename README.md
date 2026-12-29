@@ -83,6 +83,7 @@ Once the dashboard is open, try the following to test the architecture:
  ┃ ┗ 📜 script.js
  ┣ 📂 storage_sim               # Auto-generated simulated hard drives
  ┗ 📂 .vscode                   # VS Code cluster launch configurations
+```
 
 ## Phase 2: Metadata persistence and offline maintenance
 
@@ -100,7 +101,7 @@ From the project root, stop all DFS processes and run the Java Phase 2 test main
 - Windows (including Git Bash with Windows Java): `java -cp "backend/target/classes;backend/target/test-classes;backend/target/dependency/*" com.dfs.master.Phase2Integration`
 - Linux/macOS: `java -cp "backend/target/classes:backend/target/test-classes:backend/target/dependency/*" com.dfs.master.Phase2Integration`
 
-Append `--metadata-only` for the isolated metadata tests without starting network services. The existing Phase 1 regression script is retained as a development-only tool: `python tests/phase1_integration.py backend/target/classes "backend/target/dependency/*"`. Neither test runner is needed to run the DFS.
+Append `--metadata-only` for the isolated metadata tests without starting network services. The Phase 1 regression suite is now Java: use the same classpath with `com.dfs.master.Phase1Integration`. None of the test runners is needed to run the DFS.
 
 ### Optional offline reset (Java only)
 
@@ -110,3 +111,17 @@ Append `--metadata-only` for the isolated metadata tests without starting networ
 
 For a custom metadata path or storage location, use `java -Ddfs.metadata.path="/absolute/path/metadata.json" -cp /absolute/path/to/backend/target/classes com.dfs.tools.DFSReset "/absolute/path/to/storage_sim"`.
 Run separately for each intended storage root if DataNodes were started in different directories. The command prints the configured paths and selected files, and only deletes after you type `RESET DFS`. It refuses detected DFS processes/occupied cluster ports and unsafe symlink or nonregular targets. Process/port checks are best-effort; the operator must ensure the cluster is fully stopped. Only the configured active snapshot, its matching temporary files and corruption archives, and UUID-named chunk files/temporary chunks in intended `node_<port>` folders are selected. Unrelated files and directories are preserved. Failures are reported and may require manual cleanup; reset is not transactional. Start the Master and DataNodes normally afterward; the Master creates an empty namespace.
+
+
+## Phase 4: SHA-256 integrity verification
+
+New uploads compute SHA-256 for every chunk and for the original file incrementally with Java's `MessageDigest`. Only the actual bytes of the current chunk are hashed, including a short final chunk. Empty files have the SHA-256 of zero bytes. Both kinds of digest are committed with the existing immutable metadata and survive Master restarts. No protocol or replication-policy changes are needed.
+
+On download, the Master checks the expected chunk length and SHA-256 before emitting any bytes from that replica. A mismatch triggers fallback to another recorded replica; corrupt copies are not deleted or repaired. The Master also checks the incremental whole-file digest before emitting the final chunk. If retrieval or integrity verification fails before HTTP headers are sent, the download returns HTTP 500. A failure after headers have been sent closes the fixed-length response early, so a client must treat a truncated transfer as failed. For an empty file, the digest is checked before HTTP 200.
+
+**Existing data:** a pre-Phase-4 record with no file or chunk checksums remains readable using the original length checks. It is not integrity-verified. The `X-DFS-Integrity` response header distinguishes `legacy-unverified` from `sha256-on-completion` (the latter indicates the verification policy, not a guarantee before the transfer completes). Reupload from a trusted original to establish a checksum for a legacy file; no automatic backfill from potentially corrupt replicas is performed. For checksummed records, all hashes must be present and lowercase 64-character hexadecimal strings; malformed or mixed checksums are handled through Phase 2's record recovery and archival. A record with every hash field removed is indistinguishable from legacy metadata. SHA-256 here detects accidental content corruption against trusted metadata, not malicious changes to data and metadata together. Storage ACKs retain their original meaning; there is no read-after-write verification or automatic repair.
+
+Run the standalone Java tests after the normal build (stop all running DFS processes first):
+
+- Windows: `java -cp "backend/target/classes;backend/target/test-classes;backend/target/dependency/*" com.dfs.master.Phase4Integration`
+- Linux/macOS: `java -cp "backend/target/classes:backend/target/test-classes:backend/target/dependency/*" com.dfs.master.Phase4Integration`

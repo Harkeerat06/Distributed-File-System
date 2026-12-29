@@ -11,4 +11,5 @@ C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\ja
 C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\MetadataPaths.java
 C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\models\ChunkInfo.java
 C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\models\FileMetadata.java
+C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\shared\Sha256.java
 C:\Users\Joseph Joestar\Desktop\Distributed-File-System-main\backend\src\main\java\com\dfs\tools\DFSReset.java

@@ -1,5 +1,6 @@
 package com.dfs.master;
 
+import com.dfs.shared.Sha256;
 import com.dfs.shared.models.ChunkInfo;
 import com.dfs.shared.models.FileMetadata;
 import com.sun.net.httpserver.HttpExchange;
@@ -11,6 +12,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -140,6 +142,7 @@ public class MasterApiServer {
         Map<String, List<String>> attemptedLocations = new LinkedHashMap<>();
         byte[] chunkData = new byte[CHUNK_SIZE];
         long totalSize = 0;
+        MessageDigest fileDigest = Sha256.newDigest();
 
         try {
             int length;
@@ -149,7 +152,8 @@ public class MasterApiServer {
                     throw new IOException("Request exceeds declared file size");
                 }
                 String chunkId = UUID.randomUUID().toString();
-                ChunkInfo chunkInfo = new ChunkInfo(chunkId, chunks.size());
+                fileDigest.update(chunkData, 0, length);
+                ChunkInfo chunkInfo = new ChunkInfo(chunkId, chunks.size(), Sha256.hash(chunkData, length));
                 List<String> attemptedNodes = new ArrayList<>();
                 attemptedLocations.put(chunkId, attemptedNodes);
 
@@ -189,7 +193,7 @@ public class MasterApiServer {
             if (expectedSize >= 0 && totalSize != expectedSize) {
                 throw new IOException("Incomplete HTTP upload");
             }
-            FileMetadata fileMetadata = new FileMetadata(filename, totalSize);
+            FileMetadata fileMetadata = new FileMetadata(filename, totalSize, Sha256.finish(fileDigest));
             for (ChunkInfo chunk : chunks) fileMetadata.addChunk(chunk);
             namespaceMap.put(filename, fileMetadata);
         } catch (IOException | RuntimeException e) {
@@ -235,8 +239,14 @@ public class MasterApiServer {
 
                 long remaining = metadata.getFileSize();
                 boolean responseStarted = false;
+                boolean checksummed = metadata.getSha256() != null;
+                MessageDigest fileDigest = checksummed ? Sha256.newDigest() : null;
                 try {
                     if (remaining == 0) {
+                        if (checksummed && !metadata.getSha256().equals(Sha256.finish(fileDigest))) {
+                            throw new IOException("Empty file checksum mismatch");
+                        }
+                        setIntegrityHeader(exchange, checksummed);
                         exchange.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + filename + "\"");
                         exchange.sendResponseHeaders(200, -1);
                         return;
@@ -246,14 +256,26 @@ public class MasterApiServer {
                         int length = (int) Math.min(CHUNK_SIZE, remaining);
                         boolean recovered = false;
                         for (String node : chunk.getNodeLocations()) {
-                            if (dataNodeClient.readChunk(node, chunk.getChunkId(), buffer, length)) {
-                                recovered = true;
-                                break;
+                            if (!dataNodeClient.readChunk(node, chunk.getChunkId(), buffer, length)) continue;
+                            if (checksummed && !chunk.getSha256().equals(Sha256.hash(buffer, length))) {
+                                System.err.println("SHA-256 mismatch for chunk " + chunk.getChunkId() + " on " + node);
+                                continue;
+                            }
+                            recovered = true;
+                            break;
+                        }
+                        if (!recovered) throw new IOException("No valid replica for " + chunk.getChunkId());
+                        if (checksummed) {
+                            fileDigest.update(buffer, 0, length);
+                            // Verify the whole-file digest BEFORE releasing the final chunk.
+                            // A mismatch must never complete a fixed-length HTTP response.
+                            if (remaining == length && !metadata.getSha256().equals(Sha256.finish(fileDigest))) {
+                                throw new IOException("File SHA-256 mismatch for " + filename);
                             }
                         }
-                        if (!recovered) throw new IOException("No readable replica for " + chunk.getChunkId());
                         // Do not commit HTTP headers until at least the first chunk is available.
                         if (!responseStarted) {
+                            setIntegrityHeader(exchange, checksummed);
                             exchange.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + filename + "\"");
                             responseStarted = true;
                             exchange.sendResponseHeaders(200, metadata.getFileSize());
@@ -280,6 +302,12 @@ public class MasterApiServer {
         }
     }
 
+
+    private static void setIntegrityHeader(HttpExchange exchange, boolean checksummed) {
+        // This describes the verification policy, not an upfront success guarantee.
+        exchange.getResponseHeaders().set("X-DFS-Integrity", checksummed ? "sha256-on-completion" : "legacy-unverified");
+        exchange.getResponseHeaders().set("Access-Control-Expose-Headers", "X-DFS-Integrity");
+    }
 
     /**
      * Packages the Master Node's brain into a JSON string for the frontend dashboard.

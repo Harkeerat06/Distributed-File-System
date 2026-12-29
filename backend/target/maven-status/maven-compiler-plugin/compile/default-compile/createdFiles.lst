@@ -6,6 +6,7 @@ com\dfs\tools\DFSReset.class
 com\dfs\master\MasterApiServer.class
 com\dfs\master\MasterNode.class
 com\dfs\master\InsufficientDataNodesException.class
+com\dfs\shared\Sha256.class
 com\dfs\master\MasterApiServer$DownloadHandler.class
 com\dfs\datanode\ChunkStorage.class
 com\dfs\master\MetadataStore$Validation.class

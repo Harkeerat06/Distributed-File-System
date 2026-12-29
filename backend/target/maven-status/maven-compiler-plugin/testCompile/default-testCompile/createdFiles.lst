@@ -6,3 +6,4 @@ com\dfs\master\Phase3Integration$Condition.class
 com\dfs\master\Phase2Integration.class
 com\dfs\master\Phase1Integration.class
 com\dfs\master\Phase3Integration.class
+com\dfs\master\Phase4Integration.class

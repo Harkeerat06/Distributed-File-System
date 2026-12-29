@@ -172,7 +172,8 @@ final class MetadataStore {
         JsonArray chunks = file.getAsJsonArray("chunks");
         long expected = size / MasterApiServer.CHUNK_SIZE + (size % MasterApiServer.CHUNK_SIZE == 0 ? 0 : 1);
         if (chunks == null || chunks.size() != expected) throw new IOException("Incorrect chunk count for " + filename);
-        FileMetadata metadata = new FileMetadata(filename, size);
+        String fileHash = checksum(file);
+        FileMetadata metadata = new FileMetadata(filename, size, fileHash);
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < chunks.size(); i++) {
             JsonObject chunk = chunks.get(i).getAsJsonObject();
@@ -186,7 +187,11 @@ final class MetadataStore {
                     || locations.size() > MasterApiServer.REPLICATION_FACTOR) {
                 throw new IOException("Invalid replica count for " + id);
             }
-            ChunkInfo info = new ChunkInfo(id, i);
+            String chunkHash = checksum(chunk);
+            if ((fileHash == null) != (chunkHash == null)) {
+                throw new IOException("Mixed legacy and checksummed metadata for " + filename);
+            }
+            ChunkInfo info = new ChunkInfo(id, i, chunkHash);
             Set<String> seen = new HashSet<>();
             for (JsonElement location : locations) {
                 String node = canonicalAddress(string(location));
@@ -196,6 +201,14 @@ final class MetadataStore {
             metadata.addChunk(info);
         }
         return metadata.immutableCopy();
+    }
+
+    // Missing fields denote legacy metadata. Explicit null or malformed values are invalid.
+    private static String checksum(JsonObject object) throws IOException {
+        if (!object.has("sha256")) return null;
+        String value = string(object.get("sha256"));
+        if (!value.matches("[0-9a-f]{64}")) throw new IOException("Invalid SHA-256 checksum");
+        return value;
     }
 
     private static String canonicalAddress(String node) throws IOException {
