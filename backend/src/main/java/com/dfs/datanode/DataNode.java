@@ -10,6 +10,10 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class DataNode {
     
@@ -20,6 +24,8 @@ public class DataNode {
     private static final int MAX_CHUNK_SIZE = 1024 * 1024;
     private static final int READ_TIMEOUT_MS = 5000;            // use of readTimeOut message
     
+    private static final int WORKER_COUNT = 4;
+    private static final int QUEUE_CAPACITY = 16;
     private final ChunkStorage storage; 
 
     public DataNode(String portStr) {
@@ -36,64 +42,71 @@ public class DataNode {
 
     private void startChunkListener() {
         Thread listenerThread = new Thread(() -> {
+            ThreadPoolExecutor workers = new ThreadPoolExecutor(
+                    WORKER_COUNT, WORKER_COUNT, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                    new ThreadPoolExecutor.AbortPolicy());
             try (ServerSocket serverSocket = new ServerSocket(myPort)) {
                 while (true) {
-                    try (Socket masterConnection = serverSocket.accept();
-                        DataInputStream in = new DataInputStream(masterConnection.getInputStream())) {
-                        
-                        masterConnection.setSoTimeout(READ_TIMEOUT_MS);
-                        String command = in.readUTF();
-                        
-                        if ("STORE".equals(command)) {
-                            String chunkId = in.readUTF();
-                            int length = in.readInt();
-                            DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
-                            if (length <= 0 || length > MAX_CHUNK_SIZE) {   // check if the chunk size sent to store is not 0 or greater than 1MB defined by us
-                                response.writeBoolean(false);
-                                response.flush();
-                                continue;
-                            }
-                            byte[] data = new byte[length];
-                            in.readFully(data);
-                            boolean success = storage.saveChunk(chunkId, data);
-                            response.writeBoolean(success);                 // return storage status
-                            response.flush();
-
-                        } else if ("DELETE".equals(command)) {
-                            String chunkId = in.readUTF();
-                            boolean success = storage.deleteChunk(chunkId);
-                            DataOutputStream response = new DataOutputStream(masterConnection.getOutputStream());
-                            response.writeBoolean(success);             // return the delete status, successful or failed
-                            response.flush();
-                            
-                        } else if ("READ".equals(command)) {
-                            String chunkId = in.readUTF();
-                            byte[] data = storage.readChunk(chunkId);
-                            java.io.DataOutputStream out = new java.io.DataOutputStream(masterConnection.getOutputStream());
-                            if (data != null) {
-                                out.writeInt(data.length);
-                                out.write(data);
-                            } else {
-                                out.writeInt(-1); 
-                            }
-                            out.flush(); 
-                            
-                        } else if ("KILL".equals(command)) {
-                            // THE ASSASSINATION PROTOCOL
-                            System.out.println("CRITICAL: Received KILL command from Master. Shutting down immediately.");
-                            System.exit(0); 
-                        }
-                        
-                    } catch (IOException e) {
-                        System.err.println("Error processing Master request: " + e.getMessage());
+                    Socket connection = serverSocket.accept();
+                    try {
+                        workers.execute(() -> handleRequest(connection));
+                    } catch (RejectedExecutionException e) {
+                        // A saturated pool must not leak accepted sockets or block the listener.
+                        try { connection.close(); } catch (IOException ignored) {}
+                        System.err.println("DataNode busy: rejected network request");
                     }
                 }
             } catch (IOException e) {
                 System.err.println("Critical failure starting chunk listener: " + e.getMessage());
+            } finally {
+                // Let already accepted tasks close their own sockets.
+                workers.shutdown();
             }
         });
         listenerThread.setDaemon(true);
         listenerThread.start();
+    }
+
+    private void handleRequest(Socket connection) {
+        try (Socket masterConnection = connection;
+             DataInputStream in = new DataInputStream(masterConnection.getInputStream());
+             DataOutputStream out = new DataOutputStream(masterConnection.getOutputStream())) {
+            masterConnection.setSoTimeout(READ_TIMEOUT_MS);
+            String command = in.readUTF();
+
+            if ("STORE".equals(command)) {
+                String chunkId = in.readUTF();
+                int length = in.readInt();
+                if (length <= 0 || length > MAX_CHUNK_SIZE) {
+                    out.writeBoolean(false);
+                } else {
+                    byte[] data = new byte[length];
+                    in.readFully(data);
+                    // Network reception happens before the storage lock is acquired.
+                    out.writeBoolean(storage.saveChunk(chunkId, data));
+                }
+                out.flush();
+            } else if ("DELETE".equals(command)) {
+                out.writeBoolean(storage.deleteChunk(in.readUTF()));
+                out.flush();
+            } else if ("READ".equals(command)) {
+                byte[] data = storage.readChunk(in.readUTF());
+                // The private byte array is independent of subsequent disk operations.
+                if (data != null) {
+                    out.writeInt(data.length);
+                    out.write(data);
+                } else {
+                    out.writeInt(-1);
+                }
+                out.flush();
+            } else if ("KILL".equals(command)) {
+                System.out.println("CRITICAL: Received KILL command from Master. Shutting down immediately.");
+                System.exit(0);
+            }
+        } catch (IOException e) {
+            System.err.println("Error processing Master request: " + e.getMessage());
+        }
     }
 
     private void runHeartbeat() {

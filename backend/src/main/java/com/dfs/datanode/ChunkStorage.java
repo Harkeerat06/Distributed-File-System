@@ -6,15 +6,26 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.LinkOption;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 public class ChunkStorage {
 
+    private static final int LOCK_COUNT = 64;
+    private final ReentrantReadWriteLock[] chunkLocks = new ReentrantReadWriteLock[LOCK_COUNT];
     private final String storageDirectory;
+
+    private ReentrantReadWriteLock lockFor(String chunkId) {
+        return chunkLocks[Math.floorMod(chunkId.hashCode(), LOCK_COUNT)];
+    }
 
     public ChunkStorage(String nodeId) {
         // Creates a simulated hard drive folder for each node
         // e.g., "storage_sim/node_8001/"
         this.storageDirectory = System.getProperty("user.dir") + "/storage_sim/" + nodeId + "/";
+        for (int i = 0; i < LOCK_COUNT; i++) {
+            chunkLocks[i] = new ReentrantReadWriteLock();
+        }
         initializeStorage();
     }
 
@@ -31,6 +42,16 @@ public class ChunkStorage {
 
     public boolean saveChunk(String chunkId, byte[] data) {
         if (!isValidChunkId(chunkId)) return false;
+        Lock lock = lockFor(chunkId).writeLock();
+        lock.lock();
+        try {
+            return saveLocked(chunkId, data);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private boolean saveLocked(String chunkId, byte[] data) {
         Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
         Path temporaryFile = null;
         try {
@@ -42,7 +63,9 @@ public class ChunkStorage {
             if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Chunk destination is a directory");
             }
-            Files.move(temporaryFile, chunkFile, StandardCopyOption.REPLACE_EXISTING);
+            // Fail the STORE if the filesystem cannot publish atomically.
+            Files.move(temporaryFile, chunkFile, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
             System.out.println("Successfully stored chunk: " + chunkId + " (" + data.length + " bytes)");
             return true;
         } catch (IOException e) {
@@ -61,6 +84,8 @@ public class ChunkStorage {
 
     public boolean deleteChunk(String chunkId) {
         if (!isValidChunkId(chunkId)) return false;
+        Lock lock = lockFor(chunkId).writeLock();
+        lock.lock();
         try {
             Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
 
@@ -73,6 +98,8 @@ public class ChunkStorage {
         } catch (IOException e) {
             System.err.println("Could not delete chunk " + chunkId + ": " + e.getMessage());
             return false;
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -87,6 +114,16 @@ public class ChunkStorage {
 
     public byte[] readChunk(String chunkId) {
         if (!isValidChunkId(chunkId)) return null;
+        Lock lock = lockFor(chunkId).readLock();
+        lock.lock();
+        try {
+            return readLocked(chunkId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private byte[] readLocked(String chunkId) {
         File chunkFile = new File(storageDirectory + chunkId + ".chunk");
         if (chunkFile.exists()) {
             try {

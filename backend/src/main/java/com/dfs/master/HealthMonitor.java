@@ -40,13 +40,9 @@ public class HealthMonitor implements Runnable {
                 
                 long currentTime = System.currentTimeMillis();
                 
-                // Sweep through the map to find expired timestamps
+                // Sweep using the same observed timestamp for expiry and removal.
                 for (Map.Entry<String, Long> entry : activeNodes.entrySet()) {
-                    if (currentTime - entry.getValue() > TIMEOUT_THRESHOLD_MS) {
-                        String deadNodeId = entry.getKey();
-                        System.out.println("CRITICAL: Data Node " + deadNodeId + " is unresponsive.");
-                        handleNodeFailure(deadNodeId);
-                    }
+                    removeIfExpired(entry.getKey(), entry.getValue(), currentTime);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -56,8 +52,13 @@ public class HealthMonitor implements Runnable {
         }
     }
 
-    private void handleNodeFailure(String deadNodeId) {
-        activeNodes.remove(deadNodeId);
-        // Future logic: Command surviving nodes to duplicate chunks that were on this node
+    // Package-private so the stale-observation race can be tested deterministically.
+    boolean removeIfExpired(String nodeId, long observedTimestamp, long currentTime) {
+        if (currentTime - observedTimestamp > TIMEOUT_THRESHOLD_MS
+                && activeNodes.remove(nodeId, observedTimestamp)) {
+            System.out.println("CRITICAL: Data Node " + nodeId + " is unresponsive.");
+            return true;
+        }
+        return false;
     }
 }

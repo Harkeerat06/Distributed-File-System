@@ -1,3 +1,4 @@
+com\dfs\master\Phase5Integration.class
 com\dfs\master\Phase1Integration$Response.class
 com\dfs\master\Phase1Integration$FakeNode.class
 com\dfs\master\Phase2Integration$IoAction.class
