@@ -1,9 +1,9 @@
 package com.dfs.datanode;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.io.InputStream;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.LinkOption;
 import java.util.concurrent.locks.Lock;
@@ -30,13 +30,13 @@ public class ChunkStorage {
     }
 
     private void initializeStorage() {
-        File dir = new File(storageDirectory);
-        if (!dir.exists()) {
-            if (dir.mkdirs()) {
-                System.out.println("Initialized storage volume at: " + storageDirectory);
-            } else {
-                System.err.println("CRITICAL: Failed to create storage volume.");
-            }
+        Path dir = Path.of(storageDirectory);
+        try {
+            Files.createDirectories(dir);
+            System.out.println("Storage volume ready at: " + storageDirectory);
+        }
+        catch(IOException e) {
+            System.err.println("CRITICAL: Failed to create storage volume: " + e.getMessage());
         }
     }
 
@@ -52,7 +52,7 @@ public class ChunkStorage {
     }
 
     private boolean saveLocked(String chunkId, byte[] data) {
-        Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
+        Path chunkFile = Path.of(storageDirectory, chunkId + ".chunk");
         Path temporaryFile = null;
         try {
             // Write to a temporary file so an unsuccessful write cannot truncate an existing chunk.
@@ -87,7 +87,7 @@ public class ChunkStorage {
         Lock lock = lockFor(chunkId).writeLock();
         lock.lock();
         try {
-            Path chunkFile = new File(storageDirectory + chunkId + ".chunk").toPath();
+            Path chunkFile = Path.of(storageDirectory, chunkId + ".chunk");
 
             // NOFOLOOW_LINKS means if chunkFile Path is a link then do go to actual file, it returns false for link and deletes the link
             if (Files.isDirectory(chunkFile, LinkOption.NOFOLLOW_LINKS))
@@ -124,11 +124,11 @@ public class ChunkStorage {
     }
 
     private byte[] readLocked(String chunkId) {
-        File chunkFile = new File(storageDirectory + chunkId + ".chunk");
-        if (chunkFile.exists()) {
+        Path chunkFile = Path.of(storageDirectory, chunkId + ".chunk");
+        if (Files.exists(chunkFile)) {
             try {
                 // Bound the read even if a damaged or externally modified chunk is oversized.
-                try (var input = Files.newInputStream(chunkFile.toPath())) {
+                try (InputStream input = Files.newInputStream(chunkFile)) {
                     byte[] data = input.readNBytes(1024 * 1024 + 1);
                     if (data.length == 0 || data.length > 1024 * 1024) {
                         throw new IOException("Invalid stored chunk size");
