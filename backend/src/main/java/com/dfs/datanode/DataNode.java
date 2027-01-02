@@ -64,7 +64,6 @@ public class DataNode {
                 workers.shutdown();
             }
         });
-        listenerThread.setDaemon(true);
         listenerThread.start();
     }
 
